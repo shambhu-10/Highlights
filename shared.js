@@ -107,4 +107,24 @@ async function send(type, payload = {}) {
   return res?.result;
 }
 
-if (typeof module === 'object') module.exports = { locate, normalizeUrl };
+// --- Analytics helpers. Only coarse buckets leave the browser: never URLs, hostnames, or note/search text. ---
+
+const KINDS = {
+  code: /(^|\.)(github|gitlab|bitbucket|stackoverflow|stackexchange|npmjs|codepen|replit)\.|^docs?\.|developer\.|mdn/,
+  docs: /(^|\.)(docs\.google|notion|readthedocs|wikipedia|confluence|atlassian)\.|^(docs|wiki|help|support)\./,
+  social: /(^|\.)(twitter|x|facebook|instagram|linkedin|reddit|threads|mastodon|bsky)\./,
+  video: /(^|\.)(youtube|vimeo|twitch|netflix)\./,
+  search: /(^|\.)(google|bing|duckduckgo|kagi)\.[a-z.]+$/,
+  email: /(^|\.)(mail\.google|outlook|proton)\./,
+  news: /(^|\.)(nytimes|bbc|cnn|theguardian|reuters|medium|substack|wsj|bloomberg|news)\./,
+};
+const siteKind = host => Object.keys(KINDS).find(k => KINDS[k].test(host || '')) || 'other';
+const lenBucket = n => n === 0 ? 'empty' : n <= 50 ? '1-50_chars' : n <= 200 ? '51-200_chars' : '201_plus';
+const tagCount = note => (note || '').match(/#[\p{L}\p{N}_-]+/gu)?.length || 0;
+const resultBucket = n => n === 0 ? '0' : n <= 5 ? '1-5' : n <= 20 ? '6-20' : '21_plus';
+const itemBucket = n => n === 0 ? '0' : n <= 10 ? '1-10' : n <= 100 ? '11-100' : '101_plus';
+
+// Fire and forget; background.js drops it if the user opted out.
+const ping = (event, props = {}) => send('track', { event, props }).catch(() => {});
+
+if (typeof module === 'object') module.exports = { locate, normalizeUrl, siteKind, lenBucket, tagCount, resultBucket, itemBucket };

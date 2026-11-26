@@ -43,6 +43,41 @@ async function importRows({ rows }) {
   return valid.length;
 }
 
+// --- Analytics: anonymous event counts to Mixpanel's HTTP API. No SDK, no remote code. ---
+// distinct_id is a random id kept on this browser, never the Google account. Opt-out: storage "analytics" === false.
+
+const KEEP = ['aid', 'analytics', 'stats']; // survive sign-out, so opting out sticks
+
+async function track(event, props = {}) {
+  try {
+    const st = await chrome.storage.local.get(['aid', 'analytics']);
+    if (st.analytics === false || !MIXPANEL_TOKEN) return;
+    let aid = st.aid;
+    if (!aid) await chrome.storage.local.set({ aid: (aid = crypto.randomUUID()) });
+    await fetch('https://api.mixpanel.com/track?ip=0', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify([{ event, properties: { token: MIXPANEL_TOKEN, distinct_id: aid, time: Date.now(), $insert_id: crypto.randomUUID(), ...props } }]),
+    });
+  } catch {} // analytics must never break the extension
+}
+
+// Activation funnel: attempts count up until the first highlight is saved.
+async function funnel(step, props) {
+  const { stats = { attempts: 0, persisted: false } } = await chrome.storage.local.get('stats');
+  if (stats.persisted) return;
+  if (step === 'attempt') {
+    stats.attempts++;
+    track('first_highlight_attempted', { ...props, attempt_number: stats.attempts });
+  } else {
+    stats.persisted = true;
+    const key = pageKey(normalizeUrl(props.url));
+    const ok = !!(await chrome.storage.local.get(key))[key]?.[props.id]; // read it back from storage
+    track('first_highlight_persisted', { trigger_method: props.trigger_method, page_hostname_free: props.page_hostname_free, persistence_roundtrip_success: ok });
+  }
+  await chrome.storage.local.set({ stats });
+}
+
 // --- Auth: Google via Supabase, tokens kept in storage under "auth". ---
 
 const claims = jwt => JSON.parse(atob(jwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
@@ -82,7 +117,9 @@ async function signOut({ force } = {}) {
   await sync().catch(() => {});
   const unsynced = (await allRows()).filter(r => r.dirty).length;
   if (unsynced && !force) return { unsynced };
+  const keep = await chrome.storage.local.get(KEEP);
   await chrome.storage.local.clear();
+  await chrome.storage.local.set(keep);
   return { unsynced: 0 };
 }
 
@@ -186,7 +223,17 @@ function schedulePush() {
 
 // --- Wiring ---
 
-const handlers = { save, remove, import: importRows, signIn, signOut, session, sync: () => sync() };
+// Content scripts send trigger/host info; step 'attempt' | 'persist' feeds the first-highlight funnel.
+const handlers = {
+  save, remove, import: importRows, signOut, session, sync: () => sync(),
+  signIn: async ({ surface }) => {
+    const s = await signIn();
+    track('google_sign_in_connected', { auth_method: 'google_oauth', sync_enabled: true, connect_surface: surface });
+    return s;
+  },
+  track: async ({ event, props }) => { await track(event, props); },
+  funnel: ({ step, props }) => funnel(step, props),
+};
 
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   const handler = handlers[msg.type];
@@ -195,9 +242,26 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   return true;
 });
 
-const highlightIn = tab => tab?.id && chrome.tabs.sendMessage(tab.id, { type: 'highlight' }).catch(() => {});
+// trigger: keyboard_shortcut | context_menu. A tab with no content script (chrome:// pages, tabs
+// opened before install) rejects the message.
+function highlightIn(tab, trigger_method) {
+  if (!tab?.id) return;
+  chrome.tabs.sendMessage(tab.id, { type: 'highlight', trigger_method }).catch(() => {
+    const page_hostname_free = siteKind(tab.url && /^https?:/.test(tab.url) ? new URL(tab.url).hostname : '');
+    funnel('attempt', { trigger_method, page_hostname_free });
+    track('highlight_failed', { trigger_method, failure_reason: 'content_script_inactive', page_hostname_free });
+  });
+}
 
-chrome.runtime.onInstalled.addListener(async () => {
+chrome.runtime.onInstalled.addListener(async ({ reason }) => {
+  if (reason === 'install') {
+    const { installType } = (await chrome.management?.getSelf().catch(() => null)) || {};
+    track('install_completed', {
+      source: installType === 'normal' ? 'chrome_web_store' : 'sideload', // a direct link looks the same as the store
+      install_time: now(),
+      environment: `chrome_${/Chrome\/(\d+)/.exec(navigator.userAgent)?.[1] ?? 'unknown'}`,
+    });
+  }
   // Menus survive updates; recreating one with the same id would error.
   await chrome.contextMenus.removeAll();
   chrome.contextMenus.create({ id: 'highlight', title: 'Highlight', contexts: ['selection'] });
@@ -208,8 +272,8 @@ chrome.runtime.onInstalled.addListener(async () => {
     chrome.scripting.executeScript({ target, files: ['shared.js', 'content.js'] }).catch(() => {});
   }
 });
-chrome.contextMenus.onClicked.addListener((_info, tab) => highlightIn(tab));
-chrome.commands.onCommand.addListener((cmd, tab) => cmd === 'highlight' && highlightIn(tab));
+chrome.contextMenus.onClicked.addListener((_info, tab) => highlightIn(tab, 'context_menu'));
+chrome.commands.onCommand.addListener((cmd, tab) => cmd === 'highlight' && highlightIn(tab, 'keyboard_shortcut'));
 
 chrome.alarms.get('sync').then(a => a || chrome.alarms.create('sync', { periodInMinutes: 5 }));
 chrome.alarms.onAlarm.addListener(() => sync().catch(console.warn));

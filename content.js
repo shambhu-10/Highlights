@@ -1,6 +1,7 @@
 // Paints saved highlights and turns a selection into a new one.
 // Reads storage directly; writes go through background.js.
 
+const kind = siteKind(location.hostname);
 let url, key, rows = {}, ranges = new Map(); // id -> Range
 const painted = new Highlight();
 CSS.highlights.set('highlights-ext', painted);
@@ -21,6 +22,10 @@ async function load() {
   key = pageKey(url);
   rows = (await chrome.storage.local.get(key))[key] || {};
   paint();
+  // Once per page load: did the highlights saved here come back?
+  if (Object.values(rows).some(r => r.quote && !r.deleted)) {
+    ping('highlight_restored_on_revisit', { restoration_success: ranges.size > 0, trigger_method: 'none', page_hostname_free: kind });
+  }
 }
 
 function paint() {
@@ -91,14 +96,26 @@ function place(el, x, y) {
   el.style.top = `${y + scrollY}px`;
 }
 
-async function create() {
+// trigger_method: keyboard_shortcut | context_menu (from background), or page_button (the floating button).
+async function create(trigger_method) {
   btn.hidden = true;
+  const props = { trigger_method, page_hostname_free: kind };
   const sel = getSelection();
-  if (sel.isCollapsed) return;
-  const d = describe(sel.getRangeAt(0));
-  if (!d) return;
+  const d = !sel.isCollapsed && describe(sel.getRangeAt(0));
+  if (!d) {
+    send('funnel', { step: 'attempt', props }).catch(() => {});
+    ping('highlight_failed', { ...props, failure_reason: sel.isCollapsed ? 'no_selection' : 'unknown_error' });
+    return;
+  }
+  send('funnel', { step: 'attempt', props }).catch(() => {});
   sel.removeAllRanges();
-  await send('save', { row: { url, title: document.title, ...d, note: '' } }).catch(console.error);
+  try {
+    const id = await send('save', { row: { url, title: document.title, ...d, note: '' } });
+    send('funnel', { step: 'persist', props: { ...props, url, id } }).catch(() => {});
+  } catch (e) {
+    console.error(e);
+    ping('highlight_failed', { ...props, failure_reason: 'unknown_error' });
+  }
 }
 
 let editing; // the row whose note is open
@@ -112,7 +129,14 @@ function openNote(id, x, y) {
 function closeNote() {
   if (!editing) return;
   const value = note.value.trim();
-  if (value !== (editing.note || '')) send('save', { row: { ...editing, note: value } }).catch(console.error);
+  if (value !== (editing.note || '')) {
+    send('save', { row: { ...editing, note: value } }).catch(console.error);
+    if (value) {
+      const tags = tagCount(value);
+      ping('note_added', { note_length_bucket: lenBucket(value.length), tag_count: tags, page_hostname_free: kind });
+      if (tags) ping('tag_used', { tag_count: tags, tag_source: 'highlight_note', page_hostname_free: kind });
+    }
+  }
   editing = null;
   pop.hidden = true;
 }
@@ -123,7 +147,7 @@ function hitTest(x, y) {
 }
 
 btn.addEventListener('mousedown', e => e.preventDefault()); // keep the selection
-btn.addEventListener('click', create);
+btn.addEventListener('click', () => create('page_button'));
 del.addEventListener('click', () => {
   send('remove', { row: editing }).catch(console.error);
   editing = null;
@@ -157,6 +181,6 @@ listen('mouseup', e => {
   });
 });
 
-chrome.runtime.onMessage.addListener(msg => { if (msg.type === 'highlight') create(); });
+chrome.runtime.onMessage.addListener(msg => { if (msg.type === 'highlight') create(msg.trigger_method); });
 
 load();

@@ -26,7 +26,7 @@ WORKS WITHOUT AN ACCOUNT
 Everything is saved in your browser. Sign in with Google only if you want your highlights on all your devices.
 
 PRIVATE BY DESIGN
-No ads, no tracking, no analytics. Only the text you choose to highlight is saved, never your browsing history. When you sign in, your highlights are visible to your account alone.
+No ads, no tracking. Only the text you choose to highlight is saved, never your browsing history. Anonymous usage counts (never page addresses or text) help us improve the extension, and you can switch them off in the library. When you sign in, your highlights are visible to your account alone.
 
 Built to stay out of the way: one color, one search box, nothing to set up.
 ```
@@ -74,6 +74,8 @@ Highlight text on web pages and save those highlights, with optional notes, to a
 - Personally identifiable information: the email address from Google sign-in, used only to identify the account.
 - Web history: the URL and title of pages where the user made a highlight.
 - Website content: the text the user highlighted and their notes.
+
+- (Nothing else to tick for analytics: Mixpanel events contain no URLs, text, or identifiers beyond a random install ID. Re-check the dashboard wording if the form asks about "user activity": answer yes, anonymous, not sold.)
 
 Then tick all three certifications: not sold to third parties; not used for purposes unrelated to the single purpose; not used for creditworthiness or lending.
 

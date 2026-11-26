@@ -48,11 +48,27 @@ function jumpUrl(r) {
 
 function item(r) {
   const note = h('textarea', { className: 'note', rows: 1, value: r.note || '', placeholder: r.quote ? 'Add a note' : 'Page note' });
-  note.onchange = () => send('save', { row: { ...r, note: note.value.trim() } }).catch(fail);
+  note.onchange = () => {
+    const value = note.value.trim();
+    send('save', { row: { ...r, note: value } }).catch(fail);
+    if (!value) return;
+    const props = { tag_count: tagCount(value), page_hostname_free: 'library' };
+    ping(r.quote ? 'note_added' : 'page_note_added', { note_length_bucket: lenBucket(value.length), ...props });
+    if (props.tag_count) ping('tag_used', { ...props, tag_source: r.quote ? 'highlight_note' : 'page_note' });
+  };
   const del = h('button', { className: 'del', title: 'Delete', textContent: '×' });
   del.onclick = () => confirm(r.quote ? 'Delete this highlight?' : 'Delete this page note?')
     && send('remove', { row: r }).catch(fail);
-  return h('article', {}, r.quote && h('a', { className: 'quote', href: jumpUrl(r), target: '_blank' }, r.quote), note, del);
+  const quote = r.quote && h('a', { className: 'quote', href: jumpUrl(r), target: '_blank' }, r.quote);
+  if (quote) {
+    // ponytail: counts the click; whether the page then scrolled to the text can't be observed from here.
+    quote.onclick = quote.onauxclick = () => ping('jump_to_highlight', {
+      jump_source: $('q').value.trim() ? 'search_result' : 'library_result',
+      target_type: r.note ? 'highlight_with_note' : 'highlight',
+      jump_success: true,
+    });
+  }
+  return h('article', {}, quote, note, del);
 }
 
 function render() {
@@ -87,9 +103,16 @@ function markdown(list) {
 }
 
 const stamp = () => new Date().toISOString().slice(0, 10);
-$('md').onclick = () => download(`highlights-${stamp()}.md`, markdown(shown), 'text/markdown');
-$('json').onclick = () => download(`highlights-${stamp()}.json`,
-  JSON.stringify(rows.map(({ dirty, ...r }) => r), null, 2), 'application/json');
+const exported = (export_format, list, export_scope) =>
+  ping('export_initiated', { export_format, export_scope, export_item_count_bucket: itemBucket(list.length) });
+$('md').onclick = () => {
+  exported('markdown', shown, $('q').value.trim() ? 'filtered_by_search' : 'all');
+  download(`highlights-${stamp()}.md`, markdown(shown), 'text/markdown');
+};
+$('json').onclick = () => {
+  exported('json', rows, 'all');
+  download(`highlights-${stamp()}.json`, JSON.stringify(rows.map(({ dirty, ...r }) => r), null, 2), 'application/json');
+};
 $('import').onclick = () => $('file').click();
 $('file').onchange = async () => {
   try {
@@ -102,7 +125,7 @@ $('file').onchange = async () => {
 async function showAccount() {
   const s = await send('session');
   const signIn = h('button', { textContent: s?.expired ? 'Sign in again' : 'Sign in to sync' });
-  signIn.onclick = () => send('signIn').catch(fail);
+  signIn.onclick = () => send('signIn', { surface: 'library_settings' }).catch(fail);
   const signOut = h('button', { textContent: 'Sign out', title: 'Removes highlights from this browser. They stay in your account.' });
   signOut.onclick = async () => {
     try {
@@ -115,7 +138,24 @@ async function showAccount() {
   $('account').replaceChildren(...(s ? [s.email, s.expired ? signIn : signOut] : [signIn]));
 }
 
-$('q').oninput = render;
+let searchTimer;
+$('q').oninput = () => {
+  render();
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { // once typing pauses, never the text itself
+    const q = $('q').value.trim();
+    if (!q) return;
+    const tag = tagsOf(q).length > 0;
+    ping('search_performed', { search_type: tag ? 'tag_search' : 'highlights', result_count_bucket: resultBucket(shown.length), page_hostname_free: 'library' });
+    if (tag) ping('tag_used', { tag_count: tagsOf(q).length, tag_source: 'tag_search', page_hostname_free: 'library' });
+  }, 1000);
+};
+
+// Opt-out for anonymous usage stats; background.js checks it before every event.
+const optout = h('input', { type: 'checkbox' });
+chrome.storage.local.get('analytics').then(({ analytics }) => { optout.checked = analytics !== false; });
+optout.onchange = () => chrome.storage.local.set({ analytics: optout.checked });
+$('stats').append(optout, ' Share anonymous usage stats');
 document.addEventListener('focusout', () => setTimeout(() => stale && render()));
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
@@ -123,6 +163,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (changes.auth) showAccount();
 });
 
+ping('library_opened', { open_surface: 'extension_popup', library_context: 'all_highlights', page_hostname_free: 'library' });
 load();
 showAccount();
 send('sync').catch(fail);
