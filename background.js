@@ -54,7 +54,7 @@ async function track(event, props = {}) {
     if (st.analytics === false || !MIXPANEL_TOKEN) return;
     let aid = st.aid;
     if (!aid) await chrome.storage.local.set({ aid: (aid = crypto.randomUUID()) });
-    await fetch('https://api.mixpanel.com/track?ip=0', {
+    await fetch('https://api-eu.mixpanel.com/track?ip=0', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify([{ event, properties: { token: MIXPANEL_TOKEN, distinct_id: aid, time: Date.now(), $insert_id: crypto.randomUUID(), ...props } }]),
